@@ -35,6 +35,10 @@ h2{font-size:18px;margin:28px 0 4px}
 details{margin-top:28px;color:var(--dim)}
 summary{cursor:pointer}
 .small{font-size:13px;color:var(--dim)}
+.bubble{padding:10px 12px;border-radius:14px;margin:8px 0;max-width:88%;white-space:pre-wrap}
+.me{background:#3a2f55;margin-left:auto}
+.bot{background:var(--card);border:1px solid var(--line)}
+#chat{display:flex;flex-direction:column;margin:14px 0}
 .toast{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:10px;display:none}
 </style>
 </head>
@@ -42,6 +46,26 @@ summary{cursor:pointer}
 <main>
   <h1>Unsent</h1>
   <p class="sub">Say it here. He won't see it.</p>
+
+  <div class="card" id="keyCard" style="display:none">
+    <b>It can't talk back yet.</b>
+    <p class="small">Paste a free Groq key (console.groq.com, then API Keys, then Create). It stays on this phone.</p>
+    <input id="key2" type="password" placeholder="gsk_..." autocomplete="off">
+    <div class="row"><button class="primary" id="saveKey2">Save key</button></div>
+  </div>
+
+  <div class="tabs row">
+    <button class="primary" id="tabTalk">Talk it out</button>
+    <button class="ghost" id="tabHold">Hold a text</button>
+  </div>
+
+  <section id="talk">
+    <div id="chat"></div>
+    <textarea id="say" style="min-height:90px" placeholder="What's going on? Say it messy."></textarea>
+    <div class="row"><button class="primary" id="send">Send</button><button class="ghost" id="newChat">Start over</button></div>
+  </section>
+
+  <section id="holdSec" style="display:none">
 
   <textarea id="draft" placeholder="Type the whole thing. Word vomit welcome."></textarea>
   <div class="row">
@@ -53,6 +77,8 @@ summary{cursor:pointer}
   <h2>On hold</h2>
   <p class="small">Locked ones blur until their time. Then you decide: one line, or let it go.</p>
   <div id="list"></div>
+
+  </section>
 
   <details>
     <summary>Settings</summary>
@@ -88,13 +114,13 @@ function nextMorning(){
   return t.getTime();
 }
 
-async function ask(messages){
+async function ask(messages, maxTokens){
   if(!key()) return null;
   try{
     const r = await fetch('https://api.groq.com/openai/v1/chat/completions',{
       method:'POST',
       headers:{'Authorization':'Bearer '+key(),'Content-Type':'application/json'},
-      body:JSON.stringify({model:MODEL,temperature:0.6,max_tokens:220,messages:[{role:'system',content:PERSONA()},...messages]})
+      body:JSON.stringify({model:MODEL,temperature:0.6,max_tokens:maxTokens||220,messages:[{role:'system',content:PERSONA()},...messages]})
     });
     if(!r.ok) return 'Groq said no ('+r.status+'). Check your key in Settings.';
     const j = await r.json(); return j.choices[0].message.content.trim();
@@ -107,7 +133,7 @@ async function hold(until){
   const item = {id:Date.now(), text, created:Date.now(), until, reply:'', oneline:''};
   const items = load(); items.unshift(item); save(items);
   $('draft').value=''; render();
-  $('now').innerHTML = '<div class="card"><div class="meta">Held. Now:</div><div class="reply">'+(key()?'...':'Add your Groq key in Settings and I\'ll answer back here.')+'</div></div>';
+  $('now').innerHTML = '<div class="card"><div class="meta">Held. Now:</div><div class="reply">'+(key()?'...':'Held. Add your key at the top and it\'ll answer back next time.')+'</div></div>';
   if(!key()) return;
   const reply = await ask([{role:'user',content:'I almost sent this to him. Respond in 2-4 short sentences: name what I\'m actually feeling, then give me one tiny thing to do for myself in the next two minutes.\n\n"""'+text+'"""'}]);
   const all = load(); const it = all.find(x=>x.id===item.id); if(it){it.reply=reply; save(all)}
@@ -153,7 +179,7 @@ function render(){
 
 $('hold').onclick = ()=>hold(nextMorning());
 $('hold1').onclick = ()=>hold(Date.now()+3600e3);
-$('saveKey').onclick = ()=>{ localStorage.setItem('unsent_groq_key',$('key').value.trim()); $('key').value=''; toast(key()?'Key saved':'Key cleared'); };
+$('saveKey').onclick = ()=>{ localStorage.setItem('unsent_groq_key',$('key').value.trim()); $('key').value=''; toast(key()?'Key saved':'Key cleared'); showKey(); };
 $('clearAll').onclick = ()=>{ if(confirm('Delete every held message?')){ localStorage.removeItem('unsent_items'); render(); } };
 $('morning').value = localStorage.getItem('unsent_morning') || '08:00';
 $('morning').onchange = ()=>localStorage.setItem('unsent_morning',$('morning').value);
@@ -161,6 +187,36 @@ $('about').value = localStorage.getItem('unsent_about') || '';
 $('saveAbout').onclick = ()=>{ localStorage.setItem('unsent_about',$('about').value.trim()); toast('Saved'); };
 if(key()) $('key').placeholder='Key saved (paste a new one to replace)';
 render(); setInterval(render, 60000);
+// Talk it out
+const loadChat = () => JSON.parse(localStorage.getItem('unsent_chat') || '[]');
+const saveChat = c => localStorage.setItem('unsent_chat', JSON.stringify(c.slice(-40)));
+function renderChat(){
+  const c = loadChat(); const el = $('chat'); el.innerHTML='';
+  if(!c.length){ el.innerHTML='<div class="bubble bot">Rough night? Dump it here. I\'m not going to tell you to text him.</div>'; }
+  c.forEach(m=>{ const d=document.createElement('div'); d.className='bubble '+(m.role==='user'?'me':'bot'); d.textContent=m.content; el.appendChild(d); });
+  window.scrollTo(0, document.body.scrollHeight);
+}
+async function sendChat(){
+  const t = $('say').value.trim(); if(!t) return;
+  if(!key()){ showKey(); toast('Add your key first'); return; }
+  const c = loadChat(); c.push({role:'user',content:t}); saveChat(c); $('say').value=''; renderChat();
+  const thinking=document.createElement('div'); thinking.className='bubble bot'; thinking.textContent='...'; $('chat').appendChild(thinking);
+  const reply = await ask([{role:'system',content:'This is a live back-and-forth. Keep each reply to 1-4 short sentences. Ask at most one question at a time. If she is about to text him, help her ride out the urge: name the feeling, one tiny step, and offer to hold the text in the Hold tab. Remember what she said earlier in this chat.'}, ...c.slice(-20)], 300);
+  const c2 = loadChat(); c2.push({role:'assistant',content:reply}); saveChat(c2); renderChat();
+}
+function showKey(){ $('keyCard').style.display = key() ? 'none' : 'block'; }
+function tab(which){
+  const talk = which==='talk';
+  $('talk').style.display = talk?'block':'none'; $('holdSec').style.display = talk?'none':'block';
+  $('tabTalk').className = talk?'primary':'ghost'; $('tabHold').className = talk?'ghost':'primary';
+}
+$('tabTalk').onclick=()=>tab('talk'); $('tabHold').onclick=()=>tab('hold');
+$('send').onclick=sendChat;
+$('say').addEventListener('keydown',e=>{ if(e.key==='Enter' && !e.shiftKey && window.innerWidth>700){ e.preventDefault(); sendChat(); } });
+$('newChat').onclick=()=>{ if(confirm('Clear this conversation?')){ localStorage.removeItem('unsent_chat'); renderChat(); } };
+$('saveKey2').onclick=()=>{ localStorage.setItem('unsent_groq_key',$('key2').value.trim()); $('key2').value=''; showKey(); toast(key()?'Key saved':'Paste a key'); };
+renderChat(); showKey();
+
 </script>
 </body>
 </html>
