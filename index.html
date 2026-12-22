@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- Copyright (c) 2026 Jamie Vargas. All rights reserved. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Unsent">
+<meta name="theme-color" content="#121212">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Unsent</title>
+<style>
+:root{--bg:#121212;--card:#1d1d1f;--line:#2c2c2e;--text:#f2f2f2;--dim:#9a9a9f;--accent:#b48cff;--ok:#7ee0a5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:560px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:28px;margin:8px 0 2px}
+.sub{color:var(--dim);margin:0 0 18px}
+textarea{width:100%;min-height:170px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:14px;font:inherit;resize:vertical}
+input{width:100%;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+button{font:inherit;border:0;border-radius:12px;padding:12px 16px;cursor:pointer}
+.primary{background:var(--accent);color:#111;font-weight:700}
+.ghost{background:var(--card);color:var(--text);border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.row button{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}
+.meta{color:var(--dim);font-size:13px}
+.reply{border-left:3px solid var(--accent);padding-left:10px;margin-top:10px;white-space:pre-wrap}
+.oneline{border-left:3px solid var(--ok);padding-left:10px;margin-top:10px;white-space:pre-wrap}
+.orig{white-space:pre-wrap;margin-top:8px}
+.locked .orig{filter:blur(6px);user-select:none}
+h2{font-size:18px;margin:28px 0 4px}
+details{margin-top:28px;color:var(--dim)}
+summary{cursor:pointer}
+.small{font-size:13px;color:var(--dim)}
+.toast{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);background:#333;color:#fff;padding:10px 16px;border-radius:10px;display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Unsent</h1>
+  <p class="sub">Say it here. He won't see it.</p>
+
+  <textarea id="draft" placeholder="Type the whole thing. Word vomit welcome."></textarea>
+  <div class="row">
+    <button class="primary" id="hold">Hold till morning</button>
+    <button class="ghost" id="hold1">Hold 1 hour</button>
+  </div>
+  <div id="now"></div>
+
+  <h2>On hold</h2>
+  <p class="small">Locked ones blur until their time. Then you decide: one line, or let it go.</p>
+  <div id="list"></div>
+
+  <details>
+    <summary>Settings</summary>
+    <p class="small">Your Groq key stays on this phone only. Get one free at console.groq.com.</p>
+    <input id="key" type="password" placeholder="gsk_..." autocomplete="off">
+    <div class="row"><button class="ghost" id="saveKey">Save key</button><button class="ghost" id="clearAll">Delete everything</button></div>
+    <p class="small">About you and him (stays on this phone; shapes how it talks to you)</p>
+    <textarea id="about" style="min-height:120px" placeholder="Paste your personality profile and the short version of what happened."></textarea>
+    <div class="row"><button class="ghost" id="saveAbout">Save</button></div>
+    <p class="small">Morning unlock time</p>
+    <input id="morning" type="time" value="08:00">
+  </details>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+// Copyright (c) 2026 Jamie Vargas. All rights reserved.
+const MODEL = 'llama-3.3-70b-versatile';
+const BASE = `You are Unsent, a tool the user opens instead of texting someone who hurt them. Never tell them to text that person. Never claim to be a person or a friend. Be short, honest and grounded: validate plainly, no therapy-speak, no toxic positivity, no lectures. Lens (from The Human Magnet Syndrome): givers get pulled toward takers; the way out is putting their own needs first, not managing the other person. If they mention hurting themselves or being in danger, tell them plainly to call or text 988 now.`;
+const PERSONA = () => BASE + (localStorage.getItem('unsent_about') ? '\n\nAbout the user and the situation (written by the user):\n' + localStorage.getItem('unsent_about') : '');
+
+const $ = id => document.getElementById(id);
+const load = () => JSON.parse(localStorage.getItem('unsent_items') || '[]');
+const save = items => localStorage.setItem('unsent_items', JSON.stringify(items));
+const key = () => localStorage.getItem('unsent_groq_key') || '';
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',1600)}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+function nextMorning(){
+  const [h,m] = ($('morning').value || '08:00').split(':').map(Number);
+  const d = new Date(); const t = new Date(d); t.setHours(h,m,0,0);
+  if (t <= d) t.setDate(t.getDate()+1);
+  return t.getTime();
+}
+
+async function ask(messages){
+  if(!key()) return null;
+  try{
+    const r = await fetch('https://api.groq.com/openai/v1/chat/completions',{
+      method:'POST',
+      headers:{'Authorization':'Bearer '+key(),'Content-Type':'application/json'},
+      body:JSON.stringify({model:MODEL,temperature:0.6,max_tokens:220,messages:[{role:'system',content:PERSONA()},...messages]})
+    });
+    if(!r.ok) return 'Groq said no ('+r.status+'). Check your key in Settings.';
+    const j = await r.json(); return j.choices[0].message.content.trim();
+  }catch(e){ return 'Couldn\'t reach Groq. Your text is still held.'; }
+}
+
+async function hold(until){
+  const text = $('draft').value.trim();
+  if(!text){toast('Nothing to hold');return}
+  const item = {id:Date.now(), text, created:Date.now(), until, reply:'', oneline:''};
+  const items = load(); items.unshift(item); save(items);
+  $('draft').value=''; render();
+  $('now').innerHTML = '<div class="card"><div class="meta">Held. Now:</div><div class="reply">'+(key()?'...':'Add your Groq key in Settings and I\'ll answer back here.')+'</div></div>';
+  if(!key()) return;
+  const reply = await ask([{role:'user',content:'I almost sent this to him. Respond in 2-4 short sentences: name what I\'m actually feeling, then give me one tiny thing to do for myself in the next two minutes.\n\n"""'+text+'"""'}]);
+  const all = load(); const it = all.find(x=>x.id===item.id); if(it){it.reply=reply; save(all)}
+  $('now').innerHTML = '<div class="card"><div class="meta">Held. Now:</div><div class="reply">'+esc(reply)+'</div></div>';
+  render();
+}
+
+async function oneLine(id){
+  const items = load(); const it = items.find(x=>x.id===id); if(!it) return;
+  if(!key()){toast('Add your Groq key first');return}
+  it.oneline='...'; save(items); render();
+  const out = await ask([{role:'user',content:'Hours ago I wanted to send him this. Turn it into ONE calm, self-respecting sentence I could send, with no begging, guilt, or questions that chase him. Then on a new line, give your honest take in one sentence on whether sending anything is worth it for me. Format:\nLine: ...\nTake: ...\n\n"""'+it.text+'"""'}]);
+  const all = load(); const x = all.find(y=>y.id===id); if(x){x.oneline=out; save(all)} render();
+}
+
+function render(){
+  const now = Date.now(); const items = load();
+  $('list').innerHTML = items.length ? '' : '<p class="small">Nothing on hold. Good sign, or you haven\'t had a night yet.</p>';
+  items.forEach(it=>{
+    const locked = it.until > now;
+    const c = document.createElement('div'); c.className='card'+(locked?' locked':'');
+    const when = new Date(it.until).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'});
+    let h = '<div class="meta">'+(locked?'Locked till '+when:'Unlocked')+' · written '+new Date(it.created).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'})+'</div>';
+    h += '<div class="orig">'+esc(it.text)+'</div>';
+    if(it.reply && !locked) h += '<div class="reply">'+esc(it.reply)+'</div>';
+    if(it.oneline) h += '<div class="oneline">'+esc(it.oneline)+'</div>';
+    h += '<div class="row">';
+    if(!locked){
+      h += '<button class="ghost" data-a="one">Make it one line</button>';
+      if(it.oneline && it.oneline!=='...') h += '<button class="ghost" data-a="copy">Copy line</button>';
+    }
+    h += '<button class="ghost" data-a="drop">Let it go</button></div>';
+    c.innerHTML = h;
+    c.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+      const a=b.dataset.a;
+      if(a==='one') oneLine(it.id);
+      if(a==='drop'){ save(load().filter(x=>x.id!==it.id)); render(); toast('Gone.'); }
+      if(a==='copy'){ const m=(it.oneline.match(/Line:\s*(.*)/)||[])[1]||it.oneline; navigator.clipboard.writeText(m).then(()=>toast('Copied')); }
+    });
+    $('list').appendChild(c);
+  });
+}
+
+$('hold').onclick = ()=>hold(nextMorning());
+$('hold1').onclick = ()=>hold(Date.now()+3600e3);
+$('saveKey').onclick = ()=>{ localStorage.setItem('unsent_groq_key',$('key').value.trim()); $('key').value=''; toast(key()?'Key saved':'Key cleared'); };
+$('clearAll').onclick = ()=>{ if(confirm('Delete every held message?')){ localStorage.removeItem('unsent_items'); render(); } };
+$('morning').value = localStorage.getItem('unsent_morning') || '08:00';
+$('morning').onchange = ()=>localStorage.setItem('unsent_morning',$('morning').value);
+$('about').value = localStorage.getItem('unsent_about') || '';
+$('saveAbout').onclick = ()=>{ localStorage.setItem('unsent_about',$('about').value.trim()); toast('Saved'); };
+if(key()) $('key').placeholder='Key saved (paste a new one to replace)';
+render(); setInterval(render, 60000);
+</script>
+</body>
+</html>
